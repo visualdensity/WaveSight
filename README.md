@@ -16,6 +16,7 @@ ESP32 Wi‑Fi CSI radar for human presence &amp; movement detection. Privacy‑f
 - [Configuration](#configuration)
 - [Button Functions](#button-functions)
 - [RGB LED indicator](#rgb-led-indicator)
+- [Onboard LED indicator](#onboard-led-indicator)
 - [Auto Calibration](#auto-calibration)
 - [Troubleshooting](#troubleshooting)
 - [Misc](#misc)
@@ -79,6 +80,7 @@ ESP32 Wi‑Fi CSI radar for human presence &amp; movement detection. Privacy‑f
 ### Software & Tools
 - **ESP‑IDF v5.4.4** (recommended) or later  
 - **Python 3.8+** (used by ESP‑IDF build system)
+- **CMake** and **Ninja** – on macOS, install them with `brew install cmake ninja`
 
 ## Getting Started
 ## ⚙️ Getting Started, Build and Flash
@@ -105,11 +107,18 @@ cd WaveSight
    | ESP32‑C3            | `idf.py set-target esp32c3` |
    | ESP32‑S2            | `idf.py set-target esp32s2` |
 
+> ❗ **Notice:** The project targets **ESP32‑S3** by default. For any other board, run `set-target` before the first build. This regenerates `sdkconfig`, so leave that change out of your commits unless you mean to change the default target.
+
 ### 3. Build and Flash Firmware
 - Connect the ESP32 board to the PC using the USB cable then enter the below command:
 ```bash
 idf.py build flash
 ```
+> ❗ **Before you commit:** ESP‑IDF may write the full path of your local project folder into `dependencies.lock` when it builds. Committing that path breaks the build for everyone else. Undo it with:
+> ```bash
+> git restore dependencies.lock
+> ```
+
 ### 4. First Boot
 
 the device will start a **SoftAP** hotspot:
@@ -190,6 +199,25 @@ The physical button (GPIO 0 on most boards, GPIO 8 on ESP32‑C3) works as follo
   - Green – movement detected.
   - White – someone present.
 
+## Onboard LED indicator
+### 🔵 Single‑colour LED (no WS2812 needed)
+
+Boards with a plain onboard LED can show the device status with blink patterns:
+
+| State | Pattern |
+|---|---|
+| No Wi‑Fi configured / SoftAP config mode | Steady blink, once a second |
+| Wi‑Fi disconnected | One short flash every 2 s |
+| Calibration in progress | Fast steady blink |
+| Movement detected | Four blinks, pause, repeat |
+| Someone present | Two blinks, pause, repeat |
+| Empty room | Slow breathing |
+
+- Enabled by default on **ESP32** (GPIO 2) and disabled on other chips.
+- Change the pin with `idf.py menuconfig` → **WaveSight status LED**. Set it to `-1` to disable it, or enable **active low** if your LED is wired in reverse.
+- The status LED owns its pin. If the `someone` or `move` output is set to the same GPIO, it goes back to its default (GPIO 4 or 5) at boot.
+- The dashboard's LED on/off switch controls this LED too.
+
 ## Auto Calibration
 ### 📈 Correct calibration
 
@@ -212,6 +240,12 @@ The physical button (GPIO 0 on most boards, GPIO 8 on ESP32‑C3) works as follo
 
 ## Troubleshooting
 ### ⁉️ Troubleshooting
+
+**Build fails with `The "path" field in the manifest file ... does not point to a directory`?**
+- `dependencies.lock` contains a folder path from another computer. Delete the file and build again; ESP‑IDF recreates it.
+
+**Movement is never detected?**
+- Run Auto Calibration with the room empty. The default move threshold can be far too high for your room.
 
 **Radar charts show no data?**
 - Ensure the ESP32 is connected to your Wi‑Fi router (not just the SoftAP). The radar analyses the connection to the access point.

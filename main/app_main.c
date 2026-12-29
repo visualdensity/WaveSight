@@ -31,6 +31,7 @@
 #include "ping/ping_sock.h"
 
 #include "ws2812_led.h"
+#include "status_led.h"
 /* removed iot_button/app_reset - we handle button ourselves */
 
 #include "esp_radar.h"
@@ -117,6 +118,10 @@ static float g_someone_threshold = 0.002f; /* used by radar_cb */
 static bool g_someone_status = false;
 static bool g_move_status = false;
 static uint32_t g_last_report_ts = 0;
+
+/* Last detected movement, for the status LED */
+static volatile bool g_movement_seen = false;
+static volatile uint32_t g_last_movement_ms = 0;
 
 /* HTTP server handle */
 static httpd_handle_t s_http_server = NULL;
@@ -1754,6 +1759,18 @@ static void load_pins_from_nvs(void) {
     if (nvs_get_i32(g_nvs_handle, NVS_KEY_WS2812_PIN, &pin) == ESP_OK) g_ws2812_pin = (gpio_num_t)pin;
     if (nvs_get_i32(g_nvs_handle, NVS_KEY_SOMEONE_PIN, &pin) == ESP_OK) g_someone_pin = (gpio_num_t)pin;
     if (nvs_get_i32(g_nvs_handle, NVS_KEY_MOVE_PIN, &pin) == ESP_OK) g_move_pin = (gpio_num_t)pin;
+
+#if CONFIG_STATUS_LED_GPIO >= 0
+    /* The status LED owns its pin, so move clashing outputs back to their defaults */
+    if (g_someone_pin == CONFIG_STATUS_LED_GPIO) {
+        ESP_LOGW(TAG, "GPIO %d is the status LED; someone output uses GPIO 4", CONFIG_STATUS_LED_GPIO);
+        g_someone_pin = GPIO_NUM_4;
+    }
+    if (g_move_pin == CONFIG_STATUS_LED_GPIO) {
+        ESP_LOGW(TAG, "GPIO %d is the status LED; move output uses GPIO 5", CONFIG_STATUS_LED_GPIO);
+        g_move_pin = GPIO_NUM_5;
+    }
+#endif
 }
 
 static esp_err_t load_wifi_cfg_from_nvs(wifi_cfg_t *cfg) {
@@ -2738,6 +2755,8 @@ static void radar_cb(const wifi_radar_info_t *info, void *ctx) {
             ESP_LOGI(TAG, "someone moves in the room");
         }
         s_last_move_time = esp_log_timestamp();
+        g_last_movement_ms = s_last_move_time;
+        g_movement_seen = true;
     } else if (move_status != s_last_move_status) {
         ESP_LOGI(TAG, "No one moves in the room");
     } else if (esp_log_timestamp() - s_last_move_time > 3 * 1000) {
@@ -2919,7 +2938,7 @@ static esp_err_t wifi_sta_connect_from_nvs(void){
     wifi_cfg_t stored;
     if (load_wifi_cfg_from_nvs(&stored) == ESP_OK && stored.ssid[0] != '\0'){
         ESP_LOGI(TAG, "Found Wi-Fi credentials, connecting to '%s'", stored.ssid);
-       return esp_wifi_connect();
+       return wifi_connect_sta_now(stored.ssid, stored.pass);
     }
     ESP_LOGI(TAG, "No Wi-Fi credentials in NVS");
     return ESP_FAIL;
@@ -3038,6 +3057,24 @@ static void button_task(void *pvParameters)
 
 /* --------------------- Radar main + rest of code unchanged --------------------- */
 
+/* How long the LED keeps showing movement after the last detection */
+#define STATUS_LED_MOVEMENT_HOLD_MS 3000
+
+static status_led_state_t current_led_state(void)
+{
+    if (!g_led_enabled) return STATUS_LED_OFF;
+    if (g_softap_mode) return STATUS_LED_SETUP;
+    if (!(xEventGroupGetBits(s_wifi_event_group) & WIFI_CONNECTED_BIT)) return STATUS_LED_DISCONNECTED;
+    if (g_detect_config.threshold_calibrate) return STATUS_LED_CALIBRATING;
+    if (g_movement_seen) {
+        uint32_t last_ms = g_last_movement_ms; /* read before the clock so it cannot be newer */
+        uint32_t since_ms = esp_log_timestamp() - last_ms;
+        if (since_ms < STATUS_LED_MOVEMENT_HOLD_MS) return STATUS_LED_MOVEMENT;
+        if (since_ms < g_detect_config.someone_timeout * 1000) return STATUS_LED_SOMEONE;
+    }
+    return STATUS_LED_EMPTY;
+}
+
 void app_main(void) {
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -3115,6 +3152,7 @@ void app_main(void) {
     ESP_ERROR_CHECK( esp_wifi_start() );
 
     s_wifi_event_group = xEventGroupCreate();
+    status_led_start(current_led_state);
     ESP_ERROR_CHECK( esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL, NULL) );
     ESP_ERROR_CHECK( esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL, NULL) );
 
